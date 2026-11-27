@@ -32,21 +32,18 @@ const mcpCall = (id, tool, args) => handle('PreToolUse', { ...base(id), toolCall
 describe('gemtrin-combo', () => {
   before(() => setScheme('terminal'))
 
-  test('one SessionStart reaches all three parts that hook it', async () => {
-    const r = await handle('SessionStart', base('S1'))
-    assert.ok(Array.isArray(r.injectSteps), 'filetree start: the tree is shown')
-    assert.match(r.injectSteps[0].systemMessage.metadata.user_markdown, /Files: /)
-    assert.equal(r.injectSteps[0].systemMessage.systemMessage, '', 'the model never reads it')
+  test('SessionStart seeds the parts that hook it', async () => {
+    await handle('SessionStart', base('S1'))
     assert.equal(common.readGlobal().lastSession, 'S1')
     assert.ok(common.readConv('S1').cache, 'cache-tax seeded the session')
     const tools = answer({ jsonrpc: '2.0', id: 1, method: 'tools/list' }).result.tools.map(t => t.name)
     assert.deepEqual(tools, ['progress', 'step'])
-    for (const name of ['task-progress', 'keepwarm', 'cache-tax', 'agents-info', 'filetree']) {
+    for (const name of ['task-progress', 'cache-tax']) {
       assert.ok(fs.existsSync(new URL(`../skills/${name}/SKILL.md`, import.meta.url)), `skill ${name}`)
     }
   })
 
-  test('a prompt passes through cache-tax and the file tree to the model', async () => {
+  test('a prompt passes through cache-tax to the model', async () => {
     const r = await handle('PreInvocation', { ...base('S1'), invocationNum: 0, lastUserInput: 'hello' })
     assert.notEqual(r.terminationBehavior, 'terminate')
   })
@@ -62,7 +59,6 @@ describe('gemtrin-combo', () => {
       setScheme(scheme)
       const id = `band-${scheme}`
       await handle('SessionStart', base(id))
-      run(['keepwarm', '90m'], { conversationId: id })
       await mcpCall(id, 'progress', { title: 'Demo', total: 4, done: 1, phase: 'delegate' })
       await handle('PostInvocation', { ...base(id), invocationNum: 0 }) // a request just now: warm
       const rows = draw({ conversation_id: id, terminal_width: 100 }).split('\n')
@@ -111,7 +107,6 @@ describe('progress bar', () => {
     // A worker cannot rename or finish the flow.
     await mcpCall('A2', 'progress', { title: 'Hijack' })
     assert.match(common.readGlobal().toolResults.progress.result, /^ignored/)
-    assert.ok(run(['agents-info', 'open'], { conversationId: id }).includes('one'))
   })
 })
 
@@ -151,38 +146,5 @@ describe('cache-tax model switch note', () => {
     assert.equal(cache.modelSwitchText({ ...b, context_tokens: 0 }), null)
     assert.equal(cache.modelSwitchText({ ...b, source: 'resume' }), null)
     assert.equal(cache.modelSwitchText({ ...b, to_model: b.from_model }), null)
-  })
-})
-
-describe('filetree', () => {
-  test('reads and writes show in the tree; selection becomes context', async () => {
-    const id = 'TREE'
-    await handle('SessionStart', base(id))
-    await handle('PostToolUse', { ...base(id), toolCall: { name: 'read_file', args: { Path: path.join(work, 'a.txt') } }, error: '' })
-    const lines = run(['filetree'], { conversationId: id, cwd: work })
-    assert.match(lines, /a\.txt.*●/)
-    assert.match(run(['filetree', 'select', 'a.txt'], { conversationId: id, cwd: work }), /selected/)
-    const r = await handle('PreInvocation', { ...base(id), invocationNum: 0, lastUserInput: 'what is in this?' })
-    assert.ok(r.injectSteps.some(st => /selected in the file tree/.test(st.systemMessage?.systemMessage ?? '')))
-  })
-})
-
-describe('keepwarm timer', () => {
-  test('pings when the idle stretch is over, and only then', async () => {
-    const id = 'PING'
-    await handle('SessionStart', base(id))
-    run(['keepwarm', '2h'], { conversationId: id })
-    const sent = []
-    common.updateConv(id, s => { s.cache.lastRequestAt = Date.now() - 10 * 60000 })
-    cache.tick(Date.now(), conv => sent.push(conv))
-    assert.deepEqual(sent, [], 'not due yet')
-    common.updateConv(id, s => { s.cache.lastRequestAt = Date.now() - 51 * 60000 })
-    cache.tick(Date.now(), (conv, cwd, done) => { sent.push(conv); done(false, 'the API call failed') })
-    assert.deepEqual(sent, [id])
-    assert.equal(common.readConv(id).cache.retries, 1, 'a failed ping is retried')
-    common.updateConv(id, s => { s.cache.lastRequestAt = Date.now() - 2 * 60 * 60000 })
-    sent.length = 0
-    cache.tick(Date.now(), conv => sent.push(conv))
-    assert.deepEqual(sent, [], 'a cold cache is never pinged')
   })
 })

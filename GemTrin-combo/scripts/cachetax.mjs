@@ -1,5 +1,5 @@
-// cache-tax: keeps the prompt cache warm through pauses and stops the costly
-// "cold" send. Ported from hooks/cachetax/register.ts.
+// cache-tax: stops the costly "cold" send (the keepwarm pings were dropped: agy has
+// no fork, so a ping would be added to the conversation). Ported from hooks/cachetax/register.ts.
 //
 // Claude Code -> agy:
 //   turn.step / turn.complete usage -> PostInvocation / Stop hooks, tokens read from
@@ -9,29 +9,19 @@
 //   classic.SessionStart resume     -> SessionStart, seeded from the transcript
 //   classic.PostModelSwitch         -> PreInvocation sees a new modelName
 //   session.compact                 -> a CHECKPOINT/COMPACT step in the transcript
-//   $.model.fork ping               -> `agy --conversation <id> -p <ping>` run by the
-//                                      MCP server's timer (see README: it is added
-//                                      to the conversation, agy has no fork)
-//   $.store / $.clock               -> JSON state files / the MCP server's timer
-//   /keepwarm, /cache-tax           -> skills that run command.mjs
+//   $.store                         -> JSON state files
+//   /cache-tax                      -> skill that runs command.mjs
 //
 // Gemini's cache reads are `cache_read_tokens`; there is no separate cache-write
 // price, so a cold send costs the context at the plain input rate instead of the
 // cache-read rate. Prices come from the `prices` option; without one, n/a.
 
-import { spawn } from 'node:child_process'
-import { config, fmtTok, fmtUsd, modelSteps, priceOf, readConv, readGlobal, transcriptOf, updateConv, updateGlobal, userNote, listConvs } from './common.mjs'
+import { config, fmtTok, fmtUsd, modelSteps, priceOf, readConv, readGlobal, transcriptOf, updateConv, updateGlobal, userNote } from './common.mjs'
 import { MARK, paint, palette } from './theme.mjs'
 
-const MIN_PING_MS = 60 * 1000
-const MAX_RETRIES = 3
-const AUTO_WARM_MS = 3 * 60 * 60 * 1000
-const DEFAULT_WINDOW_MS = 6 * 60 * 60 * 1000
 const BIG_TOKENS = 50000
-export const PING_PROMPT = 'Reply with the single word: warm'
 
 const ttl = (cfg = config()) => Math.max(1, Number(cfg.cacheTtlMinutes) || 60) * 60 * 1000
-const pingAfter = (cfg = config()) => Math.min(ttl(cfg) - MIN_PING_MS, Math.max(1, Number(cfg.pingAfterMinutes) || 50) * 60 * 1000)
 
 export function parseDuration(text) {
   const m = /^(?:(\d+)h)?(?:(\d+)m)?$/.exec(String(text).trim())
@@ -56,7 +46,6 @@ export function fresh() {
 }
 
 const cacheOf = s => (s.cache = { ...fresh(), ...(s.cache ?? {}) })
-const everyOf = c => c.every || pingAfter()
 
 export function isCold(c, now, cfg = config()) {
   return c.lastRequestAt > 0 && !c.compacted && now - c.lastRequestAt >= ttl(cfg)
@@ -71,13 +60,6 @@ const warmUsd = c => {
   return p ? (c.ctx * p[2]) / 1e6 : null
 }
 
-/** Reads at the cache rate that cost as much as one cold send of the same context. */
-function breakEvenPings(c) {
-  const p = priceOf(c.lastModel)
-  if (!p || !p[2] || c.ctx <= 0) return null
-  return Math.floor(p[0] / p[2])
-}
-
 export function guardText(c, now) {
   const p = priceOf(c.lastModel)
   const rate = p ? `$${p[0]}/MTok` : 'the input rate'
@@ -85,40 +67,6 @@ export function guardText(c, now) {
   return `the prompt cache went cold ${fmtDuration(now - c.lastRequestAt - ttl())} ago. Sending this re-reads ` +
     `up to ${c.ctx.toLocaleString('en-US')} tokens uncached at ${rate} = ${fmtUsd(coldUsd(c))}` +
     (warm == null ? '' : ` (a warm turn would have cost ${fmtUsd(warm)})`) + '.'
-}
-
-export function statusText(c, now) {
-  if (c.stopped) return `keepwarm stopped: ${c.stopped}`
-  if (!c.deadline) return undefined
-  const pingText = c.last ? ` · last ping read ${fmtTok(c.last.read)} ${fmtUsd(c.last.usd)}` : ''
-  const nextText = !c.lastRequestAt ? ' · waiting for the first turn'
-    : c.compacted ? ' · waiting for the first turn after compaction'
-    : isCold(c, now) ? ` · cold now, first ping ${fmtDuration(everyOf(c))} after the next turn`
-    : c.waitForTurn ? ' · nothing to fork yet, first ping after the next turn'
-    : c.retries ? ` · API busy, ping retry ${c.retries} of ${MAX_RETRIES}`
-    : ` · ping in ${fmtDuration(Math.max(0, (c.nextPingAt || c.lastRequestAt + everyOf(c)) - now))}`
-  return `keepwarm ${fmtDuration(c.deadline - now)} left${nextText}${pingText}`
-}
-
-function stopWindow(c, why) {
-  c.deadline = 0
-  c.every = 0
-  c.stopped = why
-  c.retries = 0
-  c.nextPingAt = 0
-}
-
-function startWindow(c, windowMs, every, now) {
-  c.every = every === pingAfter() ? 0 : every
-  c.deadline = now + windowMs
-  c.stopped = null
-  c.retries = 0
-  c.nextPingAt = 0
-}
-
-function armedText(c, now, windowMs) {
-  if (isCold(c, now)) return `keepwarm on for ${fmtDuration(windowMs)}. The cache is cold now, so the first ping comes ${fmtDuration(everyOf(c))} after the next turn`
-  return `keepwarm on for ${fmtDuration(windowMs)}, a ping ${fmtDuration(everyOf(c))} after each idle stretch keeps the cache read, not re-sent`
 }
 
 /** Tokens of the conversation's latest request: the live context. */
@@ -151,8 +99,6 @@ export function sessionStart(conversationId, payload) {
   updateConv(conversationId, s => {
     const c = cacheOf(s)
     c.cwd = payload.cwd || c.cwd
-    // A window belongs to the session that armed it; expired ones are cleared.
-    if (c.deadline && c.deadline <= now) stopWindow(c, null)
     const steps = seedFromTranscript(c, conversationId, payload.transcriptPath)
     if (!c.lastModel) c.lastModel = String(payload.modelName ?? '') || null
     if (steps.length) {
@@ -162,8 +108,6 @@ export function sessionStart(conversationId, payload) {
         notes.push(`cache-tax: resuming cold. The first message re-reads ${c.ctx.toLocaleString('en-US')} tokens, about ${fmtUsd(coldUsd(c))}. /clear and paste a summary if you only need the conclusions.`)
       }
     }
-    // Always means a fresh default window every session.
-    if (g.always === true) startWindow(c, DEFAULT_WINDOW_MS, pingAfter(), now)
   })
   return notes
 }
@@ -192,7 +136,7 @@ export function preInvocation(conversationId, payload) {
     if (text.trimStart().startsWith('/')) return
     if (!isCold(c, now) || c.ctx < BIG_TOKENS) return
     if (guard === 'warn') {
-      inject.push(userNote(`cache-tax: ${guardText(c, now)} Sending anyway; keepwarm will hold the cache for ${fmtDuration(AUTO_WARM_MS)} once it lands.`))
+      inject.push(userNote(`cache-tax: ${guardText(c, now)} Sending anyway.`))
       c.coldWritePending = true
       return
     }
@@ -202,7 +146,7 @@ export function preInvocation(conversationId, payload) {
       return
     }
     c.ackedAt = c.lastRequestAt
-    inject.push({ errorMessage: { userMessage: `cache-tax: ${guardText(c, now)} Send it again to pay it, and keepwarm will then hold the cache for ${fmtDuration(AUTO_WARM_MS)}. Or /clear and start from a note.` } })
+    inject.push({ errorMessage: { userMessage: `cache-tax: ${guardText(c, now)} Send it again to pay it, or /clear and start from a note.` } })
     terminate = true
   })
   return { inject, terminate }
@@ -218,14 +162,13 @@ export function postInvocation(conversationId, payload) {
   })
 }
 
-/** The turn is over: price a cold send that happened, and arm keepwarm after one. */
+/** The turn is over: price a cold send that happened. */
 export function turnComplete(conversationId, payload) {
   const now = Date.now()
   const notes = []
   updateConv(conversationId, s => {
     const c = cacheOf(s)
     if (c.inFlight) return
-    if (c.deadline && now >= c.deadline) stopWindow(c, null)
     const prev = c.turnStartCtx || 0
     const steps = seedFromTranscript(c, conversationId, payload.transcriptPath).filter(st => st.at >= (c.turnStartAt || now) - 2000)
     if (steps.length && payload.terminationReason !== 'USER_CANCELED') c.lastRequestAt = Math.max(c.lastRequestAt, steps[steps.length - 1].at || now)
@@ -240,10 +183,7 @@ export function turnComplete(conversationId, payload) {
         const price = priceOf(firstStep.model || c.lastModel)
         const usd = price ? ((firstStep.input * (price[0] - price[2])) / 1e6) : null
         c.misses.push({ at: now, tokens: firstStep.input, usd })
-        if (c.deadline < now + AUTO_WARM_MS) {
-          startWindow(c, AUTO_WARM_MS, everyOf(c), now)
-          notes.push(`cache-tax: cold send of ${fmtTok(firstStep.input)} uncached tokens paid (${fmtUsd(usd)}). Keeping the cache warm for ${fmtDuration(AUTO_WARM_MS)} so it is not paid again today; /keepwarm off to stop.`)
-        }
+        notes.push(`cache-tax: cold send of ${fmtTok(firstStep.input)} uncached tokens paid (${fmtUsd(usd)}).`)
       }
     }
     c.coldWritePending = false
@@ -261,55 +201,6 @@ export function modelSwitchText(e) {
 
 // ---- commands --------------------------------------------------------------------
 
-export function keepwarm(conversationId, argText) {
-  const words = String(argText ?? '').trim().split(/\s+/).filter(Boolean)
-  const now = Date.now()
-  let text = ''
-  if (words[0] === 'always') updateGlobal(g => { g.always = true })
-  if (words[0] === 'off') {
-    const wasAlways = readGlobal().always === true
-    updateGlobal(g => { delete g.always })
-    text = wasAlways ? 'keepwarm is off, and no longer arms itself at session start' : 'keepwarm is off'
-  }
-  updateConv(conversationId, s => {
-    const c = cacheOf(s)
-    if (words[0] === 'off') return stopWindow(c, null)
-    if (words[0] === 'always') {
-      startWindow(c, DEFAULT_WINDOW_MS, pingAfter(), now)
-      const cold = isCold(c, now) ? `. The cache is cold now, so the first ping comes ${fmtDuration(everyOf(c))} after the next turn` : ''
-      text = `keepwarm always on: every session starts with a ${fmtDuration(DEFAULT_WINDOW_MS)} window; /keepwarm off turns it off for good${cold}`
-      return
-    }
-    if (!words.length) {
-      startWindow(c, DEFAULT_WINDOW_MS, pingAfter(), now)
-      text = armedText(c, now, DEFAULT_WINDOW_MS)
-      return
-    }
-    if (words[0] === 'status') {
-      text = statusText(c, now) ?? 'keepwarm is off'
-      return
-    }
-    const window = parseDuration(words[0])
-    if (!window) {
-      text = 'keepwarm takes a window such as 6h or 90m, or always, off, or status'
-      return
-    }
-    // "every 2m" is a testing knob and lasts only for the window it was given with.
-    let every = pingAfter()
-    if (words[1] === 'every') {
-      const period = parseDuration(words[2] ?? '')
-      if (period == null || period < MIN_PING_MS || period >= ttl()) {
-        text = `every takes a period from 1m to ${fmtDuration(ttl() - MIN_PING_MS)}`
-        return
-      }
-      every = period
-    }
-    startWindow(c, window, every, now)
-    text = armedText(c, now, window)
-  })
-  return text
-}
-
 export function cacheTax(conversationId, argText) {
   const words = String(argText ?? '').trim().split(/\s+/).filter(Boolean)
   if (words[0] === 'guard') {
@@ -323,7 +214,6 @@ export function cacheTax(conversationId, argText) {
 export function card(s, now) {
   const c = { ...fresh(), ...(s.cache ?? {}) }
   const g = readGlobal()
-  const always = g.always === true
   const lines = [`${c.lastModel ?? 'model not seen yet'}`]
   if (c.compacted) lines.push('state       reset by compaction, waiting for the first turn')
   else if (!c.lastRequestAt) lines.push('state       no request yet this session')
@@ -331,10 +221,6 @@ export function card(s, now) {
   else lines.push(`state       warm, ${fmtDuration(c.lastRequestAt + ttl() - now)} left`)
   lines.push(`context     ${c.ctx.toLocaleString('en-US')} tokens`)
   lines.push(`cold cost   ${fmtUsd(coldUsd(c))} to re-send it uncached (warm turn ${fmtUsd(warmUsd(c))})`)
-  const idle = always ? 'off until the next session start, which arms 6h00m (always)' : 'off (/keepwarm to arm it for 6h00m)'
-  lines.push(`keepwarm    ${c.deadline ? (statusText(c, now) ?? '').replace(/^keepwarm /, 'on, ') + (always ? ' (always)' : '') : c.stopped ? `stopped, ${c.stopped}${always ? ' (always)' : ''}` : idle}`)
-  const pings = breakEvenPings(c)
-  if (pings != null) lines.push(`break-even  up to ${pings} pings at the read rate cost one cold send, about ${fmtDuration(pings * everyOf(c))} of idle at one ping per ${fmtDuration(everyOf(c))}`)
   lines.push(`guard       ${g.guard === 'warn' ? 'warn only (/cache-tax guard refuse to be stopped once)' : 'refuse once (/cache-tax guard warn to only show the price)'}`)
   const paid = c.misses.reduce((a, m) => a + (m.usd ?? 0), 0)
   lines.push(`session     ${c.misses.length} cold send${c.misses.length === 1 ? '' : 's'} paid, ${fmtUsd(c.misses.some(m => m.usd != null) ? paid : null)}`)
@@ -344,94 +230,10 @@ export function card(s, now) {
 /** The band row: marker and name, the state in its colour, the detail dimmed. */
 export function bandRow(s, now = Date.now()) {
   const c = { ...fresh(), ...(s?.cache ?? {}) }
-  const text = statusText(c, now)
-  if (!text || (c.deadline && now >= c.deadline)) return null
-  const state = c.stopped ? 'stopped' : !c.lastRequestAt || c.compacted ? 'unknown' : isCold(c, now) ? 'cold' : 'warm'
+  if (!c.lastRequestAt || c.compacted) return null
+  const state = isCold(c, now) ? 'cold' : 'warm'
+  const text = state === 'cold' ? `last request ${fmtDuration(now - c.lastRequestAt)} ago` : `${fmtDuration(c.lastRequestAt + ttl() - now)} left`
   const p = palette()
   const color = state === 'warm' ? p.success : state === 'cold' ? p.warning : p.muted
   return `${paint(`${MARK} `, { color })}cache-tax  ${paint(state, { color, bold: true })}  ${paint(text, { dim: true })}`
-}
-
-// ---- the ping timer (runs inside the long-lived MCP server) ----------------------
-
-function agyExe() {
-  return process.env.GEMTRIN_AGY || 'agy'
-}
-
-/** One pass over every armed window: expire it, or send the ping that is due. */
-export function tick(now = Date.now(), run = runPing) {
-  const cfg = config()
-  for (const id of listConvs()) {
-    const s = readConv(id)
-    const c = s.cache
-    if (!c?.deadline) continue
-    if (now >= c.deadline) {
-      updateConv(id, st => stopWindow(cacheOf(st), null))
-      continue
-    }
-    if (c.inFlight && now - c.inFlight < 5 * 60 * 1000) continue
-    if (!c.lastRequestAt || c.compacted || c.waitForTurn || isCold(c, now, cfg)) continue
-    const due = c.nextPingAt || c.lastRequestAt + everyOf(c)
-    if (now < due) continue
-    // A retry that would land inside the cache's last minute is not sent.
-    if (c.retries && now >= c.lastRequestAt + ttl(cfg) - MIN_PING_MS) {
-      updateConv(id, st => stopWindow(cacheOf(st), st.cache.retryReason + afterRetries(st.cache.retries)))
-      continue
-    }
-    updateConv(id, st => { cacheOf(st).inFlight = now })
-    run(id, c.cwd, (ok, why) => settlePing(id, ok, why))
-  }
-}
-
-const afterRetries = n => (n ? ` after ${n} ${n === 1 ? 'retry' : 'retries'}` : '')
-
-export function runPing(id, cwd, done) {
-  let child
-  try {
-    child = spawn(agyExe(), ['--conversation', id, '--print', PING_PROMPT, '--output-format', 'json', '--print-timeout', '120s'], { cwd: cwd || undefined, windowsHide: true, shell: process.platform === 'win32', stdio: ['ignore', 'pipe', 'pipe'] })
-  } catch (err) {
-    return done(false, `the ping failed, ${err.message}`)
-  }
-  let outText = ''
-  child.stdout.on('data', d => { outText += d })
-  child.on('error', err => done(false, `the ping failed, ${err.message}`))
-  child.on('close', code => {
-    let j = {}
-    try { j = JSON.parse(outText) } catch {}
-    if (code === 0 && j.status === 'SUCCESS') done(true)
-    else done(false, `the API call failed${code ? ` (exit ${code})` : ''}`, true)
-  })
-}
-
-export function settlePing(id, ok, why, retryable = true) {
-  const now = Date.now()
-  updateConv(id, s => {
-    const c = cacheOf(s)
-    c.inFlight = 0
-    if (!ok) {
-      const wait = MIN_PING_MS * 2 ** c.retries
-      if (retryable && c.retries < MAX_RETRIES && now + wait < Math.min(c.deadline, c.lastRequestAt + ttl() - MIN_PING_MS)) {
-        c.retries++
-        c.retryReason = why
-        c.nextPingAt = now + wait
-        return
-      }
-      return stopWindow(c, why + afterRetries(c.retries))
-    }
-    const { steps } = modelSteps(transcriptOf(id))
-    const last = steps[steps.length - 1]
-    if (!last) {
-      c.waitForTurn = true
-      return
-    }
-    const price = priceOf(last.model || c.lastModel)
-    const usd = price ? (last.input * price[0] + last.cacheRead * price[2] + last.output * price[1]) / 1e6 : null
-    // A warm ping reads the prefix and sends only its own message uncached.
-    const warm = last.cacheRead > 0 && last.input < 0.1 * last.cacheRead
-    c.last = { at: now, read: last.cacheRead, write: last.input, usd, warm }
-    c.retries = 0
-    c.nextPingAt = 0
-    if (!warm) return stopWindow(c, `the ping read ${fmtTok(last.cacheRead)} and sent ${fmtTok(last.input)} uncached tokens (${fmtUsd(usd)}), the cache was already gone`)
-    c.lastRequestAt = now
-  })
 }

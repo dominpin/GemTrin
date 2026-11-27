@@ -176,8 +176,8 @@
 #gtr-root [data-tone="danger"].gtr-usage-fill,
 #gtr-root [data-tone="danger"].gtr-bar-fill { background: var(--gtr-danger); }
 
-/* The task-list bar from groundtron-side-tree: inset track, glossy green
-   fill, a glow that sweeps while it runs. */
+/* The task-list bar: inset track, glossy green fill, a glow that sweeps
+   while it runs. */
 #gtr-root .gtr-prog {
   flex: 0 0 100%;
   display: flex;

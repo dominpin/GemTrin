@@ -1,6 +1,6 @@
 // The one hooks module, as hooks/register.tsx was: every lifecycle event of agy
 // comes here and runs through the parts in the original order (savvy-progress,
-// cache-tax, filetree). Blast Radius has its own script on run_command, so it
+// cache-tax). Blast Radius has its own script on run_command, so it
 // answers before any of these see the command.
 //
 //   node ./scripts/hook.mjs <SessionStart|PreInvocation|PostInvocation|Stop|PreToolUse|PostToolUse>
@@ -10,10 +10,9 @@
 // and this conversation is new. Workers only feed the Agents panel.
 
 import { pathToFileURL } from 'node:url'
-import { config, mainConversation, out, readConv, readGlobal, readStdin, updateConv, updateGlobal, userNote } from './common.mjs'
+import { mainConversation, out, readConv, readGlobal, readStdin, updateConv, updateGlobal, userNote } from './common.mjs'
 import * as savvy from './savvy.mjs'
 import * as cache from './cachetax.mjs'
-import * as tree from './filetree.mjs'
 
 const RECENT_DELEGATION_MS = 10 * 60 * 1000
 
@@ -52,11 +51,6 @@ export async function handle(event, p) {
     }
     updateGlobal(g => { g.lastSession = id })
     const notes = cache.sessionStart(id, p)
-    // filetree `start: on`: the tree, shown to the user once, never to the model.
-    if (config().start !== 'off') {
-      const root = tree.setRoot(id, '', p.cwd || '')
-      notes.push('```\n' + tree.render(id, { cwd: root, color: false }).join('\n') + '\n```')
-    }
     return notes.length ? { injectSteps: notes.map(userNote) } : {}
   }
 
@@ -65,14 +59,10 @@ export async function handle(event, p) {
       savvy.workerEvent(parent, id, event, p)
       return {}
     }
-    // cache-tax's guard first: a send it stops never reaches the file tree.
     const { inject, terminate } = cache.preInvocation(id, p)
     const queued = popNotes(id)
     const steps = [...queued.map(userNote), ...inject]
     if (terminate) return { injectSteps: steps, terminationBehavior: 'terminate' }
-    if (Number(p.invocationNum ?? 0) === 0) {
-      for (const text of tree.promptContext(id, p)) steps.push({ systemMessage: { systemMessage: text } })
-    }
     return steps.length ? { injectSteps: steps } : {}
   }
 
@@ -115,7 +105,6 @@ export async function handle(event, p) {
     const name = String(p.toolCall?.name ?? '')
     if (parent) savvy.workerEvent(parent, id, event, p)
     if (name === 'invoke_subagent') savvy.subagentPost(id, p.toolCall?.args ?? {})
-    tree.toolDone(parent || id, p)
     return {}
   }
   return {}

@@ -1,9 +1,8 @@
 # GemTrin
 
 Rozszerzenie przeglądarki (Manifest V3), które dokłada panel boczny do `gemini.google.com`.
-Powstało na wzór [groundtron-side-tree](../../groundtron-side-tree) (ten sam panel, układ i
-zwyczaje, tylko dla Claude) i jest przerobione pod Gemini: pod to, co pokazuje strona Gemini,
-pod zalecenia Google dotyczące promptów i pod limity kontekstu aplikacji Gemini.
+Powstało z myślą o Gemini: pod to, co pokazuje strona Gemini, pod zalecenia Google dotyczące
+promptów i pod limity kontekstu aplikacji Gemini.
 
 Czyta tylko stronę, która i tak jest na ekranie, niczego nie wysyła i nie prosi o żadne
 uprawnienia. English version: [README.md](../README.md).

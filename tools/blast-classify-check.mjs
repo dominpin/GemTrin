@@ -6,7 +6,7 @@ import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const { classify, measureFind, decide } = await import(pathToFileURL(path.join(here, "../GemTrin-combo/scripts/blast-radius.mjs")).href);
+const { classify, measureFind, decide, $ } = await import(pathToFileURL(path.join(here, "../GemTrin-combo/scripts/blast-radius.mjs")).href);
 
 // command -> should it be held?
 const cases = {
@@ -51,7 +51,7 @@ for (const command of ["find . -name x -delete", "find . -exec rm {} + -delete",
 const { spawnSync } = await import("node:child_process");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "blast-find-"));
 for (const name of ["a.tmp", "b.tmp", "keep.txt", "has space.tmp"]) fs.writeFileSync(path.join(dir, name), "");
-const fake = { process: { run: async (argv, opts) => { const r = spawnSync(argv[0], argv.slice(1), { cwd: opts.cwd, encoding: "utf8" }); return { stdout: r.stdout, stderr: r.stderr, exitCode: r.status }; } } };
+const fake = $ // the plugin's own runner, which finds Git Bash itself
 for (const [args, wantCount] of [[[".", "-name", "*.tmp", "-delete"], 3], [[".", "-name", "*.zzz", "-delete"], 0], [[".", "-name", "has space.tmp", "-delete"], 1]]) {
   const report = await measureFind(fake, { args }, dir);
   const count = /nothing matches/.test(report.summary) ? 0 : Number(report.summary.match(/delete (\d+)/)?.[1]);

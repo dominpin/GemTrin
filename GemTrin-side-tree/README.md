@@ -1,9 +1,8 @@
 # GemTrin
 
 A browser extension (Manifest V3) that adds a side panel to `gemini.google.com`.
-It is built after [groundtron-side-tree](../groundtron-side-tree) (the same panel, layout and
-habits, made for Claude) and reworked for Gemini: what Gemini's page shows, Google's own
-prompting advice, and the Gemini app's context limits.
+It is built for Gemini: what Gemini's page shows, Google's own prompting advice, and the
+Gemini app's context limits.
 
 It reads only the page that is already on screen, sends nothing anywhere and asks for no
 permissions. Polish version: [readme/pl.md](readme/pl.md).

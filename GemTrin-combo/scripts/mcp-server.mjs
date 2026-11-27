@@ -1,17 +1,13 @@
 // The plugin's MCP server (stdio, JSON-RPC, no dependencies).
 //
-// It stands in for two things the Claude Code engine gave the mod:
-//   $.tool.register progress / step -> the `progress` and `step` tools here. The
-//     PreToolUse hook on call_mcp_tool has already applied the call (only it
-//     knows the calling conversation) and left the answer in global.json.
-//   $.clock.after / every            -> this process lives as long as the agy
-//     session, so cache-tax's keepwarm timer runs here (cachetax.tick).
+// It stands in for $.tool.register progress / step: the `progress` and `step` tools
+// here. The PreToolUse hook on call_mcp_tool has already applied the call (only it
+// knows the calling conversation) and left the answer in global.json.
 
 import readline from 'node:readline'
 import { pathToFileURL } from 'node:url'
 import { readGlobal } from './common.mjs'
 import { PHASES, TIERS } from './savvy.mjs'
-import { tick } from './cachetax.mjs'
 
 const TOOLS = [
   {
@@ -98,13 +94,4 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     if (reply) send(reply)
   })
   process.stdin.on('end', () => process.exit(0))
-  const timer = setInterval(() => {
-    try {
-      tick()
-    } catch (err) {
-      process.stderr.write(`keepwarm: ${err?.message ?? err}\n`)
-    }
-  }, 15_000)
-  timer.unref?.()
-  // stdin keeps the process alive; the timer must not on its own.
 }

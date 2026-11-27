@@ -23,19 +23,9 @@ export const DEFAULTS = {
   // savvy-progress
   language: 'auto', // auto | en | ru | he
   autoOpen: 'savvy', // savvy | any
-  // filetree
-  activity: 'reads and writes', // reads and writes | writes | reads | none
-  glyphs: 'auto', // auto | nerd | plain
-  follow: 'on',
-  start: 'on',
-  column: 'date', // date | age | size
-  hints: 'on',
-  open: '',
-  edit: '',
   // cache-tax: Gemini's implicit cache lifetime and prices are not published per
   // model, so they are options here rather than constants.
   cacheTtlMinutes: 60,
-  pingAfterMinutes: 50,
   // model id substring -> [input, output, cache read] in USD per million tokens
   prices: {},
 }

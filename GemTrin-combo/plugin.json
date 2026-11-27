@@ -2,6 +2,6 @@
   "name": "gemtrin-combo",
   "displayName": "GemTrin combo",
   "version": "0.1.0",
-  "description": "Four mods in one, ported from the Claude Code plugin: savvy-progress (progress bar in the status line + /agents-info panel), filetree (file tree with git status and agent activity, /filetree), cache-tax (/keepwarm, /cache-tax: keeps the prompt cache warm, guards cold sends; warming costs tokens) and blast-radius (holds risky shell commands for Proceed/Cancel).",
+  "description": "Three mods in one, ported from the Claude Code plugin: savvy-progress (progress bar in the status line), cache-tax (/cache-tax: prices and guards a cold send of the prompt cache) and blast-radius (holds risky shell commands for Proceed/Cancel).",
   "author": "bqsik"
 }

@@ -9,8 +9,7 @@
 //   agent.spawn / tool.call Agent  -> PreToolUse/PostToolUse on invoke_subagent
 //   turn.step / turn.complete      -> each worker conversation's transcript and Stop
 //   AbovePrompt band               -> a row of the status line (statusline.mjs)
-//   the Agents pane, /agents-info  -> extra status line rows while the panel is
-//                                    open, and the full panel printed by /agents-info
+//   the Agents pane                -> not ported (the panel code remains but nothing opens it)
 
 import path from 'node:path'
 import { AGY_DIR, config, fmtTok, modelSteps, priceOf, readGlobal, readJson, transcriptOf, updateConv } from './common.mjs'
